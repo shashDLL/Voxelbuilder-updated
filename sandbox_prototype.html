@@ -1,0 +1,644 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Voxel World Builder</title>
+    <style>
+        body { margin: 0; overflow: hidden; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; touch-action: none; }
+        #crosshair {
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            width: 20px;
+            height: 20px;
+            background-image: url('data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 20 20"><path d="M10 0v20M0 10h20" stroke="white" stroke-width="2" style="mix-blend-mode: difference;"/></svg>');
+            transform: translate(-50%, -50%);
+            pointer-events: none;
+            z-index: 10;
+        }
+        #ui {
+            position: absolute;
+            bottom: 20px;
+            left: 50%;
+            transform: translateX(-50%);
+            display: flex;
+            gap: 10px;
+            background: rgba(0, 0, 0, 0.5);
+            padding: 10px;
+            border-radius: 8px;
+            pointer-events: none; /* Let clicks pass through */
+        }
+        .slot {
+            width: 50px;
+            height: 50px;
+            border: 3px solid rgba(255, 255, 255, 0.3);
+            border-radius: 4px;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            font-weight: bold;
+            color: white;
+            text-shadow: 1px 1px 0 #000;
+            font-size: 20px;
+            background-size: cover;
+            image-rendering: pixelated;
+            transition: transform 0.1s, border-color 0.1s;
+        }
+        .slot.active {
+            border-color: #fff;
+            transform: scale(1.1);
+            box-shadow: 0 0 10px rgba(255,255,255,0.5);
+        }
+        #instructions {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            background: rgba(0,0,0,0.7);
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+            align-items: center;
+            color: white;
+            z-index: 20;
+            text-align: center;
+        }
+        h1 { margin-bottom: 10px; font-size: 3rem; text-shadow: 4px 4px 0px #383838; }
+        p { font-size: 1.2rem; line-height: 1.5; color: #ddd; }
+        .key { background: #444; padding: 2px 8px; border-radius: 4px; border-bottom: 2px solid #222; font-family: monospace; }
+        #start-btn {
+            margin-top: 20px;
+            padding: 15px 40px;
+            font-size: 1.5rem;
+            background: #4caf50;
+            color: white;
+            border: none;
+            border-radius: 5px;
+            cursor: pointer;
+            border-bottom: 5px solid #2e7d32;
+            transition: transform 0.1s;
+        }
+        #start-btn:active { transform: translateY(4px); border-bottom: 1px solid #2e7d32; }
+
+        /* Joystick Styles */
+        #joystick-wrapper {
+            position: absolute;
+            bottom: 40px;
+            left: 40px;
+            width: 120px;
+            height: 120px;
+            background: rgba(255, 255, 255, 0.1);
+            border-radius: 50%;
+            display: none; /* Only show on mobile */
+            z-index: 15;
+            touch-action: none;
+        }
+        #joystick-knob {
+            position: absolute;
+            top: 35px;
+            left: 35px;
+            width: 50px;
+            height: 50px;
+            background: rgba(255, 255, 255, 0.4);
+            border-radius: 50%;
+            pointer-events: none;
+        }
+        #mobile-jump {
+            position: absolute;
+            bottom: 40px;
+            right: 40px;
+            width: 80px;
+            height: 80px;
+            background: rgba(255, 255, 255, 0.2);
+            border-radius: 50%;
+            display: none;
+            z-index: 15;
+            justify-content: center;
+            align-items: center;
+            color: white;
+            font-weight: bold;
+        }
+    </style>
+</head>
+<body>
+
+    <div id="crosshair"></div>
+    
+    <div id="joystick-wrapper"><div id="joystick-knob"></div></div>
+    <div id="mobile-jump">JUMP</div>
+
+    <div id="ui">
+        </div>
+
+    <div id="instructions">
+        <h1>VOXEL BUILDER</h1>
+        <p>
+            <span class="key">W</span><span class="key">A</span><span class="key">S</span><span class="key">D</span> to Move &nbsp;•&nbsp; <span class="key">SPACE</span> to Jump<br>
+            <span class="key">L-CLICK</span> Break &nbsp;•&nbsp; <span class="key">R-CLICK</span> Place<br>
+            <span class="key">1</span>-<span class="key">5</span> Select Block
+        </p>
+        <button id="start-btn">CLICK TO PLAY</button>
+    </div>
+
+    <script type="importmap">
+        {
+            "imports": {
+                "three": "https://cdn.jsdelivr.net/npm/three@0.158.0/build/three.module.js",
+                "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.158.0/examples/jsm/"
+            }
+        }
+    </script>
+
+    <script type="module">
+        import * as THREE from 'three';
+        import { PointerLockControls } from 'three/addons/controls/PointerLockControls.js';
+
+        // --- Configuration ---
+        const WORLD_SIZE = 40; // Size of the generated island
+        const BLOCK_SIZE = 1;
+        
+        // --- State ---
+        let moveForward = false;
+        let moveBackward = false;
+        let moveLeft = false;
+        let moveRight = false;
+        let canJump = false;
+        let velocity = new THREE.Vector3();
+        let direction = new THREE.Vector3();
+        let selectedBlockType = 'grass';
+        const objects = []; // For collision detection (the terrain)
+        const blockMeshes = []; // Keep track of meshes to remove them easily
+        
+        // Block Palette Definition
+        const BLOCK_TYPES = [
+            { id: 'grass', color: '#567d46', name: 'Grass', textureFn: createGrassTexture },
+            { id: 'dirt', color: '#5c4033', name: 'Dirt', textureFn: createNoiseTexture },
+            { id: 'stone', color: '#7a7a7a', name: 'Stone', textureFn: createStoneTexture },
+            { id: 'wood', color: '#654321', name: 'Wood', textureFn: createWoodTexture },
+            { id: 'leaves', color: '#2d5a27', name: 'Leaves', textureFn: createLeavesTexture },
+            { id: 'glass', color: '#aaddff', name: 'Glass', opacity: 0.6, textureFn: createGlassTexture }
+        ];
+
+        // --- Setup Scene ---
+        const scene = new THREE.Scene();
+        scene.background = new THREE.Color(0x87CEEB); // Sky blue
+        scene.fog = new THREE.Fog(0x87CEEB, 10, 60);
+
+        const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
+        camera.position.y = 10;
+        
+        const renderer = new THREE.WebGLRenderer({ antialias: true });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        renderer.shadowMap.enabled = true;
+        renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+        document.body.appendChild(renderer.domElement);
+
+        // --- Lighting ---
+        const ambientLight = new THREE.AmbientLight(0xffffff, 0.6);
+        scene.add(ambientLight);
+
+        const dirLight = new THREE.DirectionalLight(0xffffff, 0.8);
+        dirLight.position.set(50, 100, 50);
+        dirLight.castShadow = true;
+        dirLight.shadow.mapSize.width = 2048;
+        dirLight.shadow.mapSize.height = 2048;
+        dirLight.shadow.camera.near = 0.5;
+        dirLight.shadow.camera.far = 200;
+        dirLight.shadow.camera.left = -50;
+        dirLight.shadow.camera.right = 50;
+        dirLight.shadow.camera.top = 50;
+        dirLight.shadow.camera.bottom = -50;
+        scene.add(dirLight);
+
+        // --- Procedural Textures ---
+        // Helper to draw on canvas
+        function createTexture(drawFn) {
+            const size = 64;
+            const canvas = document.createElement('canvas');
+            canvas.width = size;
+            canvas.height = size;
+            const ctx = canvas.getContext('2d');
+            drawFn(ctx, size);
+            const tex = new THREE.CanvasTexture(canvas);
+            tex.magFilter = THREE.NearestFilter; // Pixelated look
+            tex.minFilter = THREE.NearestFilter;
+            tex.colorSpace = THREE.SRGBColorSpace;
+            return tex;
+        }
+
+        function createGrassTexture(ctx, size) {
+            ctx.fillStyle = '#5c4033'; // Dirt base
+            ctx.fillRect(0, 0, size, size);
+            ctx.fillStyle = '#567d46'; // Grass top
+            // Draw pixelated grass hanging down
+            ctx.fillRect(0, 0, size, size/3);
+            for(let i=0; i<size; i+=8) {
+                if(Math.random() > 0.5) ctx.fillRect(i, size/3, 8, 8);
+            }
+            // Add noise
+            addNoise(ctx, size, 0.1);
+        }
+
+        function createNoiseTexture(ctx, size) {
+            ctx.fillStyle = '#5c4033';
+            ctx.fillRect(0, 0, size, size);
+            addNoise(ctx, size, 0.15);
+        }
+
+        function createStoneTexture(ctx, size) {
+            ctx.fillStyle = '#7a7a7a';
+            ctx.fillRect(0, 0, size, size);
+            addNoise(ctx, size, 0.2);
+            // Cracks
+            ctx.strokeStyle = '#555';
+            ctx.lineWidth = 2;
+            ctx.beginPath();
+            ctx.moveTo(10, 10); ctx.lineTo(20, 20);
+            ctx.stroke();
+        }
+
+        function createWoodTexture(ctx, size) {
+            ctx.fillStyle = '#654321';
+            ctx.fillRect(0, 0, size, size);
+            ctx.fillStyle = '#5c3a1e';
+            for(let i=4; i<size; i+=8) ctx.fillRect(i, 0, 2, size);
+        }
+
+        function createLeavesTexture(ctx, size) {
+            ctx.fillStyle = '#2d5a27';
+            ctx.fillRect(0, 0, size, size);
+            addNoise(ctx, size, 0.3);
+        }
+        
+        function createGlassTexture(ctx, size) {
+            ctx.fillStyle = 'rgba(170, 221, 255, 0.6)';
+            ctx.fillRect(0, 0, size, size);
+            ctx.strokeStyle = 'rgba(255,255,255,0.8)';
+            ctx.lineWidth = 2;
+            ctx.strokeRect(0,0,size,size);
+            ctx.beginPath(); ctx.moveTo(10, 54); ctx.lineTo(20, 44); ctx.stroke();
+        }
+
+        function addNoise(ctx, size, amount) {
+            for (let i = 0; i < size; i+=4) {
+                for (let j = 0; j < size; j+=4) {
+                    if (Math.random() < amount) {
+                        ctx.fillStyle = Math.random() < 0.5 ? 'rgba(0,0,0,0.1)' : 'rgba(255,255,255,0.1)';
+                        ctx.fillRect(i, j, 4, 4);
+                    }
+                }
+            }
+        }
+
+        // Generate Materials
+        const materials = {};
+        BLOCK_TYPES.forEach(type => {
+            const tex = createTexture(type.textureFn);
+            if (type.id === 'grass') {
+                // Grass block needs different textures for top/side/bottom
+                const topTex = createTexture((ctx, s) => {
+                    ctx.fillStyle = '#567d46'; ctx.fillRect(0,0,s,s); addNoise(ctx, s, 0.2);
+                });
+                const bottomTex = createTexture((ctx, s) => {
+                    ctx.fillStyle = '#5c4033'; ctx.fillRect(0,0,s,s); addNoise(ctx, s, 0.2);
+                });
+                materials[type.id] = [
+                    new THREE.MeshStandardMaterial({ map: tex }), // Right
+                    new THREE.MeshStandardMaterial({ map: tex }), // Left
+                    new THREE.MeshStandardMaterial({ map: topTex }), // Top
+                    new THREE.MeshStandardMaterial({ map: bottomTex }), // Bottom
+                    new THREE.MeshStandardMaterial({ map: tex }), // Front
+                    new THREE.MeshStandardMaterial({ map: tex })  // Back
+                ];
+            } else {
+                materials[type.id] = new THREE.MeshStandardMaterial({ 
+                    map: tex,
+                    transparent: type.opacity ? true : false,
+                    opacity: type.opacity || 1
+                });
+            }
+        });
+
+        const boxGeometry = new THREE.BoxGeometry(BLOCK_SIZE, BLOCK_SIZE, BLOCK_SIZE);
+
+        // --- Controls ---
+        const controls = new PointerLockControls(camera, document.body);
+        const instructions = document.getElementById('instructions');
+        const startBtn = document.getElementById('start-btn');
+
+        // Detect mobile
+        const isMobile = /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(navigator.userAgent);
+
+        startBtn.addEventListener('click', () => {
+            if(!isMobile) controls.lock();
+            else {
+                instructions.style.display = 'none';
+                document.getElementById('joystick-wrapper').style.display = 'block';
+                document.getElementById('mobile-jump').style.display = 'flex';
+            }
+        });
+
+        controls.addEventListener('lock', () => {
+            instructions.style.display = 'none';
+        });
+
+        controls.addEventListener('unlock', () => {
+            instructions.style.display = 'flex';
+        });
+
+        // --- World Generation ---
+        function generateWorld() {
+            const offset = WORLD_SIZE / 2;
+            
+            for (let x = 0; x < WORLD_SIZE; x++) {
+                for (let z = 0; z < WORLD_SIZE; z++) {
+                    // Simple hill generation using sine waves
+                    const xNorm = x / 10;
+                    const zNorm = z / 10;
+                    const yHeight = Math.floor(Math.sin(xNorm) * 2 + Math.cos(zNorm) * 2) + 2;
+
+                    for (let y = 0; y <= yHeight; y++) {
+                        let type = 'dirt';
+                        if (y === yHeight) type = 'grass';
+                        if (y < yHeight - 3) type = 'stone';
+
+                        createBlock(type, x - offset, y, z - offset);
+                    }
+                }
+            }
+            createTree(0, 5, 0);
+            createTree(10, 4, 10);
+            createTree(-10, 6, -10);
+        }
+
+        function createTree(x, y, z) {
+            for(let i=0; i<4; i++) createBlock('wood', x, y+i, z);
+            for(let lx=x-2; lx<=x+2; lx++) {
+                for(let ly=y+2; ly<=y+4; ly++) {
+                    for(let lz=z-2; lz<=z+2; lz++) {
+                        if (Math.abs(lx-x)===2 && Math.abs(lz-z)===2 && Math.random()>0.5) continue;
+                        if (ly === y+4 && (Math.abs(lx-x)>1 || Math.abs(lz-z)>1)) continue;
+                        if (lx===x && ly<y+4 && lz===z) continue;
+                        createBlock('leaves', lx, ly, lz);
+                    }
+                }
+            }
+        }
+
+        function createBlock(type, x, y, z) {
+            const material = materials[type];
+            const mesh = new THREE.Mesh(boxGeometry, material);
+            mesh.position.set(x, y, z);
+            mesh.castShadow = true;
+            mesh.receiveShadow = true;
+            mesh.userData = { isBlock: true, type: type };
+            scene.add(mesh);
+            objects.push(mesh);
+            blockMeshes.push(mesh);
+            return mesh;
+        }
+
+        generateWorld();
+
+        // --- UI Setup ---
+        const uiContainer = document.getElementById('ui');
+        BLOCK_TYPES.forEach((block, index) => {
+            if(index >= 5) return;
+            const slot = document.createElement('div');
+            slot.className = index === 0 ? 'slot active' : 'slot';
+            slot.dataset.id = block.id;
+            
+            const thumbCanvas = document.createElement('canvas');
+            thumbCanvas.width = 50; thumbCanvas.height = 50;
+            const tCtx = thumbCanvas.getContext('2d');
+            tCtx.fillStyle = block.color;
+            tCtx.fillRect(0,0,50,50);
+            if(block.id === 'grass') {
+                tCtx.fillStyle = '#567d46'; tCtx.fillRect(0,0,50,15);
+            }
+            slot.style.backgroundImage = `url(${thumbCanvas.toDataURL()})`;
+            slot.innerHTML = index + 1;
+            uiContainer.appendChild(slot);
+        });
+
+        // --- Input Handling ---
+        const onKeyDown = function (event) {
+            switch (event.code) {
+                case 'ArrowUp': case 'KeyW': moveForward = true; break;
+                case 'ArrowLeft': case 'KeyA': moveLeft = true; break;
+                case 'ArrowDown': case 'KeyS': moveBackward = true; break;
+                case 'ArrowRight': case 'KeyD': moveRight = true; break;
+                case 'Space': if (canJump) { velocity.y += 15; canJump = false; } break;
+                case 'Digit1': selectBlock(0); break;
+                case 'Digit2': selectBlock(1); break;
+                case 'Digit3': selectBlock(2); break;
+                case 'Digit4': selectBlock(3); break;
+                case 'Digit5': selectBlock(4); break;
+            }
+        };
+
+        const onKeyUp = function (event) {
+            switch (event.code) {
+                case 'ArrowUp': case 'KeyW': moveForward = false; break;
+                case 'ArrowLeft': case 'KeyA': moveLeft = false; break;
+                case 'ArrowDown': case 'KeyS': moveBackward = false; break;
+                case 'ArrowRight': case 'KeyD': moveRight = false; break;
+            }
+        };
+
+        function selectBlock(index) {
+            const slots = document.querySelectorAll('.slot');
+            slots.forEach(s => s.classList.remove('active'));
+            if(slots[index]) {
+                slots[index].classList.add('active');
+                selectedBlockType = BLOCK_TYPES[index].id;
+            }
+        }
+
+        document.addEventListener('keydown', onKeyDown);
+        document.addEventListener('keyup', onKeyUp);
+
+        // --- Joystick Logic ---
+        const joystickWrapper = document.getElementById('joystick-wrapper');
+        const joystickKnob = document.getElementById('joystick-knob');
+        let joystickActive = false;
+
+        joystickWrapper.addEventListener('touchstart', (e) => {
+            e.preventDefault();
+            joystickActive = true;
+            updateJoystick(e.touches[0]);
+        }, { passive: false });
+
+        window.addEventListener('touchmove', (e) => {
+            if (joystickActive) {
+                e.preventDefault();
+                updateJoystick(e.touches[0]);
+            }
+        }, { passive: false });
+
+        window.addEventListener('touchend', () => {
+            joystickActive = false;
+            joystickKnob.style.transform = `translate(0px, 0px)`;
+            moveForward = moveBackward = moveLeft = moveRight = false;
+        });
+
+        function updateJoystick(touch) {
+            const rect = joystickWrapper.getBoundingClientRect();
+            const centerX = rect.left + rect.width / 2;
+            const centerY = rect.top + rect.height / 2;
+            const dx = touch.clientX - centerX;
+            const dy = touch.clientY - centerY;
+            const dist = Math.min(Math.hypot(dx, dy), 50);
+            const angle = Math.atan2(dy, dx);
+            
+            const knobX = Math.cos(angle) * dist;
+            const knobY = Math.sin(angle) * dist;
+            joystickKnob.style.transform = `translate(${knobX}px, ${knobY}px)`;
+
+            moveForward = dy < -15;
+            moveBackward = dy > 15;
+            moveLeft = dx < -15;
+            moveRight = dx > 15;
+        }
+
+        document.getElementById('mobile-jump').addEventListener('touchstart', (e) => {
+            e.preventDefault();
+            if (canJump) { velocity.y += 15; canJump = false; }
+        });
+
+        // --- Raycasting (Building/Breaking) ---
+        const raycaster = new THREE.Raycaster();
+        const center = new THREE.Vector2(0, 0);
+
+        document.addEventListener('mousedown', (event) => {
+            if (!controls.isLocked && !isMobile) return;
+            
+            raycaster.setFromCamera(center, camera);
+            const intersects = raycaster.intersectObjects(objects);
+
+            if (intersects.length > 0) {
+                const intersect = intersects[0];
+                if(intersect.distance > 8) return;
+
+                if (event.button === 0) { // Left Click - Break
+                    const obj = intersect.object;
+                    scene.remove(obj);
+                    const index = objects.indexOf(obj);
+                    if (index > -1) objects.splice(index, 1);
+                    createParticles(obj.position, obj.userData.type);
+                } else if (event.button === 2) { // Right Click - Place
+                    const pos = intersect.point.clone().add(intersect.face.normal.multiplyScalar(0.5)).floor().addScalar(0.5);
+                    const playerPos = camera.position.clone();
+                    playerPos.y -= 1;
+                    const dist = pos.distanceTo(playerPos);
+                    if (dist < 1.5) return;
+                    createBlock(selectedBlockType, pos.x, pos.y, pos.z);
+                }
+            }
+        });
+
+        // Support mobile tap to build/break
+        window.addEventListener('touchstart', (e) => {
+            if(!isMobile || joystickActive || e.target.id === 'mobile-jump' || e.target.closest('#ui')) return;
+            
+            // On mobile, single tap breaks, long tap or logic could be added. 
+            // For now, let's keep it simple: tap logic
+            raycaster.setFromCamera(center, camera);
+            const intersects = raycaster.intersectObjects(objects);
+            if (intersects.length > 0 && intersects[0].distance < 8) {
+                 const obj = intersects[0].object;
+                 scene.remove(obj);
+                 const index = objects.indexOf(obj);
+                 if (index > -1) objects.splice(index, 1);
+                 createParticles(obj.position, obj.userData.type);
+            }
+        });
+
+        // --- Particles System ---
+        function createParticles(pos, type) {
+            const geo = new THREE.BoxGeometry(0.2, 0.2, 0.2);
+            const blockData = BLOCK_TYPES.find(b => b.id === type);
+            const mat = new THREE.MeshBasicMaterial({ color: blockData.color });
+            for(let i=0; i<8; i++) {
+                const mesh = new THREE.Mesh(geo, mat);
+                mesh.position.copy(pos);
+                mesh.position.x += (Math.random() - 0.5);
+                mesh.position.y += (Math.random() - 0.5);
+                mesh.position.z += (Math.random() - 0.5);
+                scene.add(mesh);
+                const v = new THREE.Vector3((Math.random()-0.5)*0.2, Math.random()*0.2, (Math.random()-0.5)*0.2);
+                const animateParticle = () => {
+                    mesh.position.add(v);
+                    mesh.rotation.x += 0.1;
+                    mesh.scale.multiplyScalar(0.9);
+                    v.y -= 0.01;
+                    if(mesh.scale.x < 0.01) {
+                        scene.remove(mesh);
+                    } else {
+                        requestAnimationFrame(animateParticle);
+                    }
+                };
+                animateParticle();
+            }
+        }
+
+        // --- Physics & Game Loop ---
+        let prevTime = performance.now();
+
+        function animate() {
+            requestAnimationFrame(animate);
+            const time = performance.now();
+            const delta = (time - prevTime) / 1000;
+
+            if (controls.isLocked || isMobile) {
+                velocity.x -= velocity.x * 10.0 * delta;
+                velocity.z -= velocity.z * 10.0 * delta;
+                velocity.y -= 9.8 * 3.0 * delta; // Slightly higher gravity
+
+                direction.z = Number(moveForward) - Number(moveBackward);
+                direction.x = Number(moveRight) - Number(moveLeft);
+                direction.normalize();
+
+                if (moveForward || moveBackward) velocity.z -= direction.z * 100.0 * delta;
+                if (moveLeft || moveRight) velocity.x -= direction.x * 100.0 * delta;
+
+                // Use PointerLockControls helper to move relative to camera direction
+                controls.moveRight(-velocity.x * delta);
+                controls.moveForward(-velocity.z * delta);
+
+                camera.position.y += velocity.y * delta;
+
+                // Collision detection
+                raycaster.set(camera.position, new THREE.Vector3(0, -1, 0));
+                const intersections = raycaster.intersectObjects(objects);
+                const onObject = intersections.length > 0 && intersections[0].distance < 1.8;
+
+                if (onObject) {
+                    velocity.y = Math.max(0, velocity.y);
+                    canJump = true;
+                    camera.position.y = intersections[0].point.y + 1.8;
+                }
+                
+                if (camera.position.y < -50) {
+                    velocity.y = 0;
+                    camera.position.set(0, 10, 0);
+                }
+            }
+
+            prevTime = time;
+            renderer.render(scene, camera);
+        }
+
+        window.addEventListener('resize', () => {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        });
+
+        animate();
+
+    </script>
+</body>
+</html>
